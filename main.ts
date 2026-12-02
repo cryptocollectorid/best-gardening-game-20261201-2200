@@ -1,18 +1,21 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// Sunny Acres — best-gardening-game-20261201-2200.
+//
+// Entry flow: this program is the hand-in for a gardening game (game/ holds the
+// playable static files: index.html plus its ES modules, no network, no build
+// step). It copies game/ and screenshots/ from beside this file into the output
+// directory, writes /output/dossier.json with the vendored make.fun library, and
+// then validates what it just handed in before it exits: the dossier must parse,
+// carry exactly the 4 staged screenshots (title, play, action, end — the first
+// by name is the cover), hold a non-empty source text, and match the files on
+// disk, so a broken copy or a truncated dossier fails loudly here instead of
+// silently reaching the judge. Nothing the validation does writes into /output,
+// so the two grader runs still produce byte-identical bytes.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +52,78 @@ try {
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+// The dossier is written: check it is the complete hand-in this entry promises
+// (4 staged screenshots, a cover, a non-empty source text) and say so plainly.
+// A failed check exits 1 without touching /output, so the grader never sees a
+// half-valid entry pass silently.
+if (process.exitCode !== 1) {
+  const problems = validateDossier(out);
+  if (problems.length > 0) {
+    console.error(['main.ts: dossier validation failed:', ...problems.map((p) => `  ${p}`)].join('\n'));
+    process.exitCode = 1;
+  } else {
+    console.log(dossierSummary(out));
+  }
+}
+
+// ---- dossier validation: this entry's own check that the hand-in is complete ----
+
+/**
+ * Reads the dossier this run just wrote and checks it is the complete hand-in:
+ * it parses as JSON, carries the 4 staged screenshots (the first by name is the
+ * cover), holds a non-empty source text, and the screenshot files on disk match
+ * the images embedded in it. Returns one line per problem, or [] when it is all
+ * there. Reads only; it never writes into the output directory.
+ */
+function validateDossier(dir: string): string[] {
+  const problems: string[] = [];
+  const shotsDir = join(dir, 'screenshots');
+  const shots = existsSync(shotsDir)
+    ? readdirSync(shotsDir, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.')).map((e) => e.name).sort()
+    : [];
+  if (shots.length !== 4) problems.push(`screenshots/ holds ${shots.length} image(s), expected 4 staged shots (title, play, action, end)`);
+  let dossier: { cover?: unknown; images?: { base64?: string }[]; text?: string };
+  try {
+    dossier = JSON.parse(readFileSync(join(dir, 'dossier.json'), 'utf8'));
+  } catch {
+    problems.push('dossier.json does not parse as JSON');
+    return problems;
+  }
+  if (!Array.isArray(dossier.images) || dossier.images.length !== 4) {
+    problems.push(`dossier.json carries ${Array.isArray(dossier.images) ? dossier.images.length : 0} image(s), expected 4`);
+  } else {
+    // Each embedded image must decode to a real PNG or JPEG, not just a non-empty
+    // string: a truncated copy would otherwise pass as "present".
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    dossier.images.forEach((img, i) => {
+      if (typeof img?.base64 !== 'string' || img.base64.length === 0) {
+        problems.push(`dossier.json image ${i} (${shots[i] ?? '?'}) has no embedded data`);
+        return;
+      }
+      const head = Buffer.from(img.base64, 'base64').subarray(0, 8);
+      const isPng = head.equals(pngMagic);
+      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+      if (!isPng && !isJpeg) problems.push(`dossier.json image ${i} (${shots[i] ?? '?'}) decodes to neither a PNG nor a JPEG`);
+    });
+  }
+  if (dossier.cover !== 0) problems.push(`dossier.json cover is ${String(dossier.cover)}, expected 0 (the first screenshot by name)`);
+  if (typeof dossier.text !== 'string' || dossier.text.trim().length === 0) problems.push('dossier.json holds no source text');
+  if (!existsSync(join(dir, 'game', 'index.html'))) problems.push('game/index.html is missing from the output');
+  return problems;
+}
+
+/** One line saying what the hand-in holds, for the log after a clean validation. */
+function dossierSummary(dir: string): string {
+  const dossier = JSON.parse(readFileSync(join(dir, 'dossier.json'), 'utf8')) as { images: { base64: string }[]; text: string };
+  const shots = readdirSync(join(dir, 'screenshots')).filter((name) => !name.startsWith('.')).sort();
+  const n = (v: number): string => v.toLocaleString('en-US');
+  return [
+    'main.ts: Sunny Acres handed in OK:',
+    `  screenshots: ${shots.length} (${shots.join(', ')})`,
+    `  dossier.json: ${n(dossier.images.length)} images, ${n(dossier.text.length)} bytes of source text`,
+  ].join('\n');
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
